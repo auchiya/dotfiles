@@ -1,0 +1,37 @@
+# Managed by chezmoi — only applied on WSL (see .chezmoiignore).
+# Ubuntu's default shell is bash; Oh My Bash is the bash counterpart of Oh My Zsh.
+# Interactive shells only.
+case $- in
+  *i*) ;;
+  *) return ;;
+esac
+
+# --- Oh My Bash ---
+export OSH="$HOME/.oh-my-bash"
+OSH_THEME="robbyrussell"
+completions=(git)
+plugins=(git)
+
+if [ -f "$OSH/oh-my-bash.sh" ]; then
+  source "$OSH/oh-my-bash.sh"
+elif [ -f /etc/bash_completion ]; then
+  . /etc/bash_completion
+fi
+
+# --- Bins installed by the bootstrap script / official installers ---
+export PATH="$HOME/.local/bin:$HOME/bin:$HOME/.local/share/fnm:$HOME/.fnm:$HOME/.opencode/bin:$PATH"
+
+# --- fzf key bindings and completion ---
+if command -v fzf >/dev/null 2>&1; then
+  source <(fzf --bash)
+fi
+
+# --- zoxide ---
+if command -v zoxide >/dev/null 2>&1; then
+  eval "$(zoxide init bash)"
+fi
+
+# --- fnm (Node version manager) ---
+if command -v fnm >/dev/null 2>&1; then
+  eval "$(fnm env --use-on-cd --shell bash)"
+fi

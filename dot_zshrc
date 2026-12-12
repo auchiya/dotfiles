@@ -109,7 +109,8 @@ source /opt/homebrew/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 
 source $(brew --prefix)/share/zsh-autosuggestions/zsh-autosuggestions.zsh
 
-# [[ -f ~/.inshellisense/zsh/init.zsh ]] && source ~/.inshellisense/zsh/init.zshexport PATH="/opt/homebrew/opt/dotnet@8/bin:$PATH"
+# [[ -f ~/.inshellisense/zsh/init.zsh ]] && source ~/.inshellisense/zsh/init.zsh
+export PATH="/opt/homebrew/opt/dotnet@8/bin:$PATH"
 
 export PATH=$PATH:/usr/local/share/dotnet/dotnet
 
@@ -119,7 +120,7 @@ eval "$(zoxide init zsh)"
 source <(fzf --zsh)
 
 # opencode
-export PATH=/Users/agustin/.opencode/bin:$PATH
+export PATH="$HOME/.opencode/bin:$PATH"
 
 # Vite+ bin (https://viteplus.dev)
-. "/Users/agustin/.config/vite-plus/env"
+. "$HOME/.config/vite-plus/env"

@@ -1,15 +1,16 @@
 # Dotfiles
 
-Personal dotfiles managed with [chezmoi](https://www.chezmoi.io/). This repo contains configuration for tools I use daily on macOS and Windows (native + WSL).
+Personal dotfiles managed with [chezmoi](https://www.chezmoi.io/). This repo contains configuration for tools I use daily on macOS, Windows (native + WSL), and Ubuntu/WSL.
 
 ## What's included
 
 - [Neovim (LazyVim)](https://lazyvim.github.io/) — editor configuration (`~/.config/nvim/`) — **all platforms**
-- [Lazygit](https://github.com/jesseduffield/lazygit) — git TUI (`~/.config/lazygit/config.yml`) — macOS only for now
+- [Lazygit](https://github.com/jesseduffield/lazygit) — git TUI (`~/.config/lazygit/config.yml`) — macOS + WSL
 - [Ghostty](https://ghostty.org/) — terminal emulator config + custom shaders (`~/.config/ghostty/`) — macOS only for now
-- [Zsh](https://www.zsh.org/) — shell config (`~/.zshrc`, `~/.zprofile`) — macOS only for now
+- [Zsh](https://www.zsh.org/) — shell config (`~/.zshrc`, `~/.zprofile`) — macOS only
+- [Bash / Oh My Bash](https://github.com/ohmybash/oh-my-bash) — shell config (`~/.bashrc`) — **WSL only** (Ubuntu's default shell)
 
-On Windows (native and WSL) only Neovim is applied; everything else is ignored via the OS-aware rules in `.chezmoiignore`. Other configs will be ported over time.
+On native Windows only Neovim is applied. On WSL, Neovim, `~/.config/lazygit/`, and `~/.bashrc` are applied; zsh/ghostty configs are ignored via the OS-aware rules in `.chezmoiignore`. Other configs will be ported over time.
 
 ## Prerequisites
 
@@ -42,6 +43,30 @@ curl -fsSL https://raw.githubusercontent.com/auchiya/dotfiles/master/scripts/boo
 
 See [Bootstrap tools](#bootstrap-tools-macos) for all options.
 
+### Install on a new WSL machine (Ubuntu/Debian)
+
+```bash
+# Install chezmoi (official installer puts it in ~/.local/bin)
+sh -c "$(curl -fsLS https://get.chezmoi.io/lb)"
+
+export PATH="$HOME/.local/bin:$PATH"
+
+# 1) Clone dotfiles and pick the tools to install
+chezmoi init https://github.com/auchiya/dotfiles.git
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh"
+
+# 2) Apply the configs (includes ~/.bashrc on WSL)
+chezmoi apply
+```
+
+Or fetch the WSL bootstrap script directly without cloning first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/auchiya/dotfiles/master/scripts/bootstrap-wsl.sh | bash
+```
+
+See [Bootstrap tools (WSL)](#bootstrap-tools-wsl) for all options.
+
 ### Install on a new Windows machine
 
 ```powershell
@@ -57,10 +82,10 @@ chezmoi init --apply https://github.com/auchiya/dotfiles.git
 
 Notes for Windows:
 
-- Only `~/.config/nvim/` is applied (zsh/ghostty/lazygit are ignored until ported).
+- On **native Windows**, only `~/.config/nvim/` is applied (zsh/bash/ghostty/lazygit are ignored until ported). In **WSL**, `~/.bashrc` is applied as well; zsh/ghostty/lazygit remain ignored.
 - On **native Windows**, Neovim's default config dir is `%LOCALAPPDATA%\nvim`. A `run_onchange` script creates a directory junction `%LOCALAPPDATA%\nvim` → `~\.config\nvim` so both point at the same chezmoi-managed files. No admin rights required. If `%LOCALAPPDATA%\nvim` already exists as a real directory, the script leaves it alone — merge or delete it and re-run `chezmoi apply`.
 - In **WSL**, `~/.config/nvim/` is used directly, as on macOS.
-- Sanity check after applying: `chezmoi managed` should list only `.config/nvim/**` entries.
+- Sanity check after applying on native Windows: `chezmoi managed` should list only `.config/nvim/**` entries. On WSL it also lists `.bashrc` and `.config/lazygit/**`.
 
 ## Bootstrap tools (macOS)
 
@@ -86,6 +111,28 @@ Behavior:
 - Detection uses `brew list --formula` / `brew list --cask` / `brew tap`, and `~/.oh-my-zsh/.git` for Oh My Zsh, so re-running is safe. An existing directory that isn't a git checkout is left alone.
 - The catalog lives at the top of the script — edit that block to add or remove tools.
 - The Nerd Font for nvim icons is included; installed fonts still require a terminal restart.
+
+## Bootstrap tools (WSL)
+
+`scripts/bootstrap-wsl.sh` is the WSL counterpart of the macOS script: same interactive menu, same idempotency, but apt instead of Homebrew. Run it **before** `chezmoi apply` on a fresh Ubuntu/Debian WSL distro.
+
+```bash
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh"              # interactive menu
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --list       # catalog + status
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --all --yes  # install everything missing
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --only "git,chezmoi,lazygit,oh-my-bash" --yes
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --dry-run --all
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --apply
+```
+
+Differences from macOS:
+
+- Package manager is **apt** (uses `sudo`; refreshes package lists once before installing). Tools are detected with `dpkg-query`, so re-runs are safe.
+- The shell is Ubuntu's system **bash**, not zsh. **Oh My Bash** replaces Oh My Zsh and is cloned into `~/.oh-my-bash`; `bash-completion` is installed via apt. The managed `~/.bashrc` wires up Oh My Bash, fzf, zoxide, and fnm.
+- Tools apt doesn't package well use their official installers: `chezmoi` (`get.chezmoi.io/lb`), `lazygit`, `fnm` (`--skip-shell`, since `.bashrc` is managed here), and `opencode` (`--no-modify-path`). `pnpm` and Claude Code are installed via npm. `~/.config/lazygit/config.yml` is applied on WSL too.
+- `fd-find` is installed via apt and symlinked to `~/.local/bin/fd` (Debian names the binary `fdfind`). npm-based tools (`pnpm`, Claude Code) use `npm_config_prefix="$HOME/.local"` so they install without sudo.
+- GUI apps (Ghostty, Chrome, Raycast, …) and fonts are **Windows-side** installs — they are intentionally not in this catalog.
+- The two scripts are deliberately separate so changes to one can't break the other; keep their catalogs in sync manually.
 
 ## Install LazyVim dependencies
 

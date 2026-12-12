@@ -18,8 +18,19 @@ scripts/**
 .config/gh/hosts.yml
 .config/github-copilot/
 .claude.json
+.claude/
 .copilot/
 .netrc
+.git-credentials
+.npmrc
+.yarnrc
+.yarnrc.yml
+.env
+.env.*
+.kube/
+.docker/config.json
+.config/opencode/auth.json
+.local/share/opencode/
 *.key
 *.pem
 *credentials*
@@ -38,15 +49,24 @@ scripts/**
 dot_config/ghostty/shaders/dot_git/
 dot_config/ghostty/shaders/dot_git/**
 
-# Windows version (native Windows + WSL): nvim only for now.
-# Add entries here as other configs get ported to Windows.
+# Non-macOS ignores. Native Windows gets nvim only; WSL also gets .bashrc and
+# lazygit (see the OS-specific rules below).
 {{ if ne .chezmoi.os "darwin" }}
 .zshrc
 .zprofile
 .config/ghostty
 .config/ghostty/**
+{{ end }}
+
+# lazygit config applies on macOS and WSL/Linux, but not native Windows.
+{{ if eq .chezmoi.os "windows" }}
 .config/lazygit
 .config/lazygit/**
+{{ end }}
+
+# bash config is WSL-only: macOS uses zsh, native Windows uses PowerShell.
+{{ if not (and (eq .chezmoi.os "linux") (contains "microsoft" (lower .chezmoi.kernel.osrelease))) }}
+.bashrc
 {{ end }}
 
 # Per-OS nvim overrides: each file only materializes on its matching OS.
@@ -64,7 +84,7 @@ dot_config/ghostty/shaders/dot_git/**
 .config/nvim/lua/config/platform/linux.lua
 .config/nvim/lua/plugins/linux.lua
 {{ end }}
-{{ if not (and (eq .chezmoi.os "linux") (contains (lower .chezmoi.kernel.osrelease) "microsoft")) }}
+{{ if not (and (eq .chezmoi.os "linux") (contains "microsoft" (lower .chezmoi.kernel.osrelease))) }}
 .config/nvim/lua/config/platform/wsl.lua
 .config/nvim/lua/plugins/wsl.lua
 {{ end }}
