@@ -94,6 +94,8 @@ DO_APPLY=0
 CHECK_ENV=0
 ONLY=""
 LIST_ONLY=0
+LOG_FILE=""
+LOG_DIR="${BOOTSTRAP_LOG_DIR:-$HOME/.local/state/dotfiles-bootstrap}"
 
 # Optional colors (plain output when piped or NO_COLOR is set).
 if [ -z "$NO_COLOR" ] && [ -t 1 ]; then
@@ -104,13 +106,59 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Logging: everything the script says goes to the terminal AND to a run log.
+# Install commands are piped through tee via run_logged() below.
+# ---------------------------------------------------------------------------
+log_plain() {
+  [ -n "$LOG_FILE" ] || return 0
+  printf '%s  %s\n' "$(date '+%H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
+init_logging() {
+  local name
+  if ! mkdir -p "$LOG_DIR" 2>/dev/null; then
+    warn "Cannot create log dir $LOG_DIR — logging disabled."
+    return 0
+  fi
+  name="$(basename "$0" .sh)"
+  LOG_FILE="$LOG_DIR/${name}-$(date '+%Y%m%d-%H%M%S')-$$.log"
+  {
+    printf '=== %s run ===\n' "$name"
+    printf 'started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf 'script:  %s\n' "$0"
+    printf 'os:      %s\n' "$(uname -s)"
+    printf 'user:    %s\n' "$(id -un)"
+    printf 'args:    %s\n' "$*"
+    printf '\n'
+  } > "$LOG_FILE"
+  ln -sf "$LOG_FILE" "$LOG_DIR/latest-${name}.log" 2>/dev/null || true
+  info "Log file: $LOG_FILE"
+  info "Latest:   $LOG_DIR/latest-${name}.log"
+}
+
+# Run a command with its output shown on screen and appended to the log.
+# Returns the command's exit code (not tee's).
+run_logged() {
+  local rc
+  "$@" 2>&1 | tee -a "${LOG_FILE:-/dev/null}"
+  rc=${PIPESTATUS[0]}
+  return "$rc"
+}
+
+install_via_url() {
+  local url="$1"
+  shift
+  curl -fsSL "$url" | bash "$@"
+}
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-info()  { printf '%s\n' "$*"; }
-ok()    { printf '%s%s%s\n' "$C_OK" "$*" "$C_RESET"; }
-warn()  { printf '%s%s%s\n' "$C_WARN" "$*" "$C_RESET"; }
-err()   { printf '%s%s%s\n' "$C_ERR" "$*" "$C_RESET" >&2; }
-title() { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
+info()  { printf '%s\n' "$*"; log_plain "$*"; }
+ok()    { printf '%s%s%s\n' "$C_OK" "$*" "$C_RESET"; log_plain "$*"; }
+warn()  { printf '%s%s%s\n' "$C_WARN" "$*" "$C_RESET"; log_plain "WARN: $*"; }
+err()   { printf '%s%s%s\n' "$C_ERR" "$*" "$C_RESET" >&2; log_plain "ERROR: $*"; }
+title() { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_RESET"; log_plain ""; log_plain "== $* =="; }
 
 # Read a line. Prefer /dev/tty so `curl ... | bash` still works interactively.
 read_input() {
@@ -515,9 +563,9 @@ install_one() {
   fi
   info "  install $label [$kind: $ref] ..."
   case "$kind" in
-    tap)     "$BREW" tap "$ref" ;;
-    formula) "$BREW" install "$ref" ;;
-    cask)    "$BREW" install --cask "$ref" ;;
+    tap)     run_logged "$BREW" tap "$ref" || true ;;
+    formula) run_logged "$BREW" install "$ref" || true ;;
+    cask)    run_logged "$BREW" install --cask "$ref" || true ;;
     gitdir)
       dir="$(expand_home "$target")"
       if [ -e "$dir" ]; then
@@ -528,7 +576,7 @@ install_one() {
         err "  failed $label (git is required to clone; select git too)"
         return 1
       fi
-      git clone --depth=1 "$ref" "$dir" || true
+      run_logged git clone --depth=1 "$ref" "$dir" || true
       ;;
   esac
   if is_installed "$kind" "$ref" "$target"; then
@@ -570,12 +618,12 @@ summary() {
     fi
   done
   title "Summary"
-  printf '  %sOK:%s%s\n' "$C_OK" "$C_RESET" "$ok_list"
+  ok "  OK: $ok_list"
   if [ -n "$missing_list" ]; then
-    printf '  %sStill missing:%s%s\n' "$C_WARN" "$C_RESET" "$missing_list"
+    warn "  Still missing: $missing_list"
   fi
   if [ -n "${FAILED:-}" ]; then
-    printf '  %sFailed this run:%s%s\n' "$C_ERR" "$C_RESET" "$FAILED"
+    err "  Failed this run: $FAILED"
   fi
   info "  Catalog status: $total_installed/$N installed"
   if [ "$DRY_RUN" = 1 ]; then
@@ -615,6 +663,8 @@ Options:
   --apply         After installing, apply the dotfiles (or init from repo).
   -h, --help      Show this help.
 
+All output is shown in the terminal and saved to
+~/.local/state/dotfiles-bootstrap/ (override with BOOTSTRAP_LOG_DIR).
 Examples:
   bash scripts/bootstrap.sh
   bash scripts/bootstrap.sh --all --yes
@@ -647,6 +697,7 @@ parse_args() {
 FAILED=""
 ALL=0
 parse_args "$@"
+init_logging "$@"
 
 if [ "$LIST_ONLY" != 1 ] && [ "$CHECK_ENV" != 1 ]; then
   ensure_brew

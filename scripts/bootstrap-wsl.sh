@@ -83,6 +83,8 @@ ALL=0
 FAILED=""
 SUDO=""
 APT_UPDATED=0
+LOG_FILE=""
+LOG_DIR="${BOOTSTRAP_LOG_DIR:-$HOME/.local/state/dotfiles-bootstrap}"
 
 if [ -z "$NO_COLOR" ] && [ -t 1 ]; then
   C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
@@ -92,13 +94,59 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Logging: everything the script says goes to the terminal AND to a run log.
+# Install commands are piped through tee via run_logged() below.
+# ---------------------------------------------------------------------------
+log_plain() {
+  [ -n "$LOG_FILE" ] || return 0
+  printf '%s  %s\n' "$(date '+%H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
+init_logging() {
+  local name
+  if ! mkdir -p "$LOG_DIR" 2>/dev/null; then
+    warn "Cannot create log dir $LOG_DIR — logging disabled."
+    return 0
+  fi
+  name="$(basename "$0" .sh)"
+  LOG_FILE="$LOG_DIR/${name}-$(date '+%Y%m%d-%H%M%S')-$$.log"
+  {
+    printf '=== %s run ===\n' "$name"
+    printf 'started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf 'script:  %s\n' "$0"
+    printf 'os:      %s\n' "$(uname -s)"
+    printf 'user:    %s\n' "$(id -un)"
+    printf 'args:    %s\n' "$*"
+    printf '\n'
+  } > "$LOG_FILE"
+  ln -sf "$LOG_FILE" "$LOG_DIR/latest-${name}.log" 2>/dev/null || true
+  info "Log file: $LOG_FILE"
+  info "Latest:   $LOG_DIR/latest-${name}.log"
+}
+
+# Run a command with its output shown on screen and appended to the log.
+# Returns the command's exit code (not tee's).
+run_logged() {
+  local rc
+  "$@" 2>&1 | tee -a "${LOG_FILE:-/dev/null}"
+  rc=${PIPESTATUS[0]}
+  return "$rc"
+}
+
+install_via_url() {
+  local url="$1"
+  shift
+  curl -fsSL "$url" | bash "$@"
+}
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-info()  { printf '%s\n' "$*"; }
-ok()    { printf '%s%s%s\n' "$C_OK" "$*" "$C_RESET"; }
-warn()  { printf '%s%s%s\n' "$C_WARN" "$*" "$C_RESET"; }
-err()   { printf '%s%s%s\n' "$C_ERR" "$*" "$C_RESET" >&2; }
-title() { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
+info()  { printf '%s\n' "$*"; log_plain "$*"; }
+ok()    { printf '%s%s%s\n' "$C_OK" "$*" "$C_RESET"; log_plain "$*"; }
+warn()  { printf '%s%s%s\n' "$C_WARN" "$*" "$C_RESET"; log_plain "WARN: $*"; }
+err()   { printf '%s%s%s\n' "$C_ERR" "$*" "$C_RESET" >&2; log_plain "ERROR: $*"; }
+title() { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_RESET"; log_plain ""; log_plain "== $* =="; }
 
 read_input() {
   local __var="$1"
@@ -258,7 +306,10 @@ ensure_apt_updated() {
   [ "$APT_UPDATED" = 0 ] || return 0
   [ "$DRY_RUN" = 1 ] && return 0
   info "Refreshing apt package lists ..."
-  if $SUDO apt-get update -qq; then
+  local update_cmd=()
+  [ -n "$SUDO" ] && update_cmd+=("$SUDO")
+  update_cmd+=(apt-get update -qq)
+  if run_logged "${update_cmd[@]}"; then
     APT_UPDATED=1
   else
     warn "apt-get update failed; trying to continue with cached lists."
@@ -506,13 +557,16 @@ install_one() {
   case "$kind" in
     apt)
       ensure_apt_updated
-      $SUDO apt-get install -y "$ref" || true
+      local apt_cmd=()
+      [ -n "$SUDO" ] && apt_cmd+=("$SUDO")
+      apt_cmd+=(apt-get install -y "$ref")
+      run_logged "${apt_cmd[@]}" || true
       ;;
     script)
       case "$ref" in
-        *fnm.vercel.app*)     curl -fsSL "$ref" | bash -s -- --skip-shell || true ;;
-        *opencode.ai*)        curl -fsSL "$ref" | bash -s -- --no-modify-path || true ;;
-        *)                    curl -fsSL "$ref" | bash || true ;;
+        *fnm.vercel.app*) run_logged install_via_url "$ref" --skip-shell || true ;;
+        *opencode.ai*)    run_logged install_via_url "$ref" --no-modify-path || true ;;
+        *)                run_logged install_via_url "$ref" || true ;;
       esac
       ;;
     gitdir)
@@ -525,12 +579,12 @@ install_one() {
         err "  failed $label (git is required to clone; select git too)"
         return 1
       fi
-      git clone --depth=1 "$ref" "$dir" || true
+      run_logged git clone --depth=1 "$ref" "$dir" || true
       ;;
     custom)
       # apt's npm defaults to a root-owned prefix. Keep global packages in
       # ~/.local (already on PATH) so no sudo and no ~/.npmrc token is needed.
-      npm_config_prefix="$HOME/.local" bash -c "$ref" || true
+      run_logged env "npm_config_prefix=$HOME/.local" bash -c "$ref" || true
       ;;
   esac
   post_install "$ref"
@@ -571,12 +625,12 @@ summary() {
     fi
   done
   title "Summary"
-  printf '  %sOK:%s%s\n' "$C_OK" "$C_RESET" "$ok_list"
+  ok "  OK: $ok_list"
   if [ -n "$missing_list" ]; then
-    printf '  %sStill missing:%s%s\n' "$C_WARN" "$C_RESET" "$missing_list"
+    warn "  Still missing: $missing_list"
   fi
   if [ -n "${FAILED:-}" ]; then
-    printf '  %sFailed this run:%s%s\n' "$C_ERR" "$C_RESET" "$FAILED"
+    err "  Failed this run: $FAILED"
   fi
   info "  Catalog status: $total_installed/$N installed"
   info "  GUI apps and fonts are installed on the Windows side (winget/Fonts), not in WSL."
@@ -617,6 +671,8 @@ Options:
   --apply         After installing, apply the dotfiles (or init from repo).
   -h, --help      Show this help.
 
+All output is shown in the terminal and saved to
+~/.local/state/dotfiles-bootstrap/ (override with BOOTSTRAP_LOG_DIR).
 Examples:
   bash scripts/bootstrap-wsl.sh
   bash scripts/bootstrap-wsl.sh --all --yes
@@ -647,6 +703,7 @@ parse_args() {
 # Main
 # ---------------------------------------------------------------------------
 parse_args "$@"
+init_logging "$@"
 
 if [ "$LIST_ONLY" != 1 ] && [ "$CHECK_ENV" != 1 ]; then
   ensure_apt
