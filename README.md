@@ -81,8 +81,9 @@ bash "$(chezmoi source-path)/scripts/bootstrap.sh" --apply           # apply dot
 Behavior:
 
 - Bootstraps Homebrew itself if missing (and offers to trigger the Xcode Command Line Tools installer on macOS).
-- Tools are grouped as **Core CLI**, **Shell**, **Dev tools**, **Taps & extras**, and **GUI apps** (casks). Taps are installed before formulas that need them.
-- Detection uses `brew list --formula` / `brew list --cask` / `brew tap`, so re-running is safe.
+- Tools are grouped as **Core CLI**, **Shell**, **Dev tools**, **Taps & extras**, and **GUI apps** (casks). Taps are installed before formulas that need them, and git clones after formulas (so git is available).
+- The **Shell** group includes `zoxide`, `fzf`, `fnm`, and the two zsh plugins sourced from `.zshrc`, plus **Oh My Zsh** — installed by cloning into `~/.oh-my-zsh` (non-Homebrew `gitdir` kind). `zsh` itself is intentionally not installed from Homebrew: macOS ships `/bin/zsh`, and the script only warns if no zsh binary is available.
+- Detection uses `brew list --formula` / `brew list --cask` / `brew tap`, and `~/.oh-my-zsh/.git` for Oh My Zsh, so re-running is safe. An existing directory that isn't a git checkout is left alone.
 - The catalog lives at the top of the script — edit that block to add or remove tools.
 - The Nerd Font for nvim icons is included; installed fonts still require a terminal restart.
 

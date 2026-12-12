@@ -31,9 +31,10 @@ BREW="brew"
 # ---------------------------------------------------------------------------
 # Tool catalog. Edit this block to add/remove tools.
 # Format: group|kind|ref|cmd|description
-#   kind: formula | cask | tap
-#   ref:  Homebrew reference (e.g. `git`, `anomalyco/tap/opencode-v2`, `ghostty`)
-#   cmd:  command provided (informational; detection uses `brew list`/`brew tap`)
+#   kind: formula | cask | tap | gitdir
+#   ref:  Homebrew reference, tap name, or clone URL (for gitdir)
+#   cmd:  command provided, or target directory for gitdir (informational;
+#         detection uses `brew list`/`brew tap`/directory existence)
 # ---------------------------------------------------------------------------
 CATALOG=$(cat <<'EOF'
 Core CLI|formula|git|git|Version control (required by chezmoi)
@@ -44,6 +45,7 @@ Core CLI|formula|fd|fd|Fast find (LazyVim dep)
 Core CLI|formula|fzf|fzf|Fuzzy finder (zsh keybindings)
 Core CLI|formula|lazygit|lazygit|Git TUI (config in repo)
 Core CLI|formula|tree-sitter|tree-sitter|Parser CLI (LazyVim checkhealth)
+Shell|gitdir|https://github.com/ohmyzsh/ohmyzsh.git|~/.oh-my-zsh|Oh My Zsh framework (cloned to ~/.oh-my-zsh)
 Shell|formula|zsh-autosuggestions||zsh plugin (sourced from .zshrc)
 Shell|formula|zsh-syntax-highlighting||zsh plugin (sourced from .zshrc)
 Shell|formula|zoxide|zoxide|Smarter cd (zsh init)
@@ -127,12 +129,31 @@ confirm() {
   esac
 }
 
+expand_home() {
+  case "$1" in
+    "~"|"~/"*) printf '%s%s' "$HOME" "${1#\~}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Short, human-readable name for a catalog entry (target dir basename for gitdir).
+display_name() {
+  local i="$1" name
+  if [ "${KINDS[$i]}" = gitdir ]; then
+    name="$(basename "$(expand_home "${CMDS[$i]}")")"
+    printf '%s' "${name#.}"
+  else
+    printf '%s' "${REFS[$i]}"
+  fi
+}
+
 is_installed() {
-  local kind="$1" ref="$2"
+  local kind="$1" ref="$2" target="${3:-}" dir
   case "$kind" in
     formula) "$BREW" list --formula "$ref" >/dev/null 2>&1 ;;
     cask)    "$BREW" list --cask "$ref" >/dev/null 2>&1 ;;
     tap)     "$BREW" tap 2>/dev/null | grep -Fxq "$ref" ;;
+    gitdir)  dir="$(expand_home "$target")"; [ -d "$dir/.git" ] ;;
     *)       return 1 ;;
   esac
 }
@@ -147,7 +168,7 @@ load_catalog() {
     REFS[$N]="$ref"
     CMDS[$N]="$cmd"
     DESCS[$N]="$desc"
-    if is_installed "$kind" "$ref"; then INSTALLED[$N]=1; else INSTALLED[$N]=0; fi
+    if is_installed "$kind" "$ref" "$cmd"; then INSTALLED[$N]=1; else INSTALLED[$N]=0; fi
     N=$((N + 1))
   done <<EOF
 $CATALOG
@@ -186,11 +207,25 @@ select_all_missing() {
 }
 
 select_by_ref() {
-  local wanted="$1" i ref cmd
+  local wanted="$1" i ref cmd name
+  local wanted_lower name_lower
+  wanted_lower="$(printf '%s' "$wanted" | tr '[:upper:]' '[:lower:]')"
+  # Exact ref/command names first (e.g. "rg", "git", "~/.oh-my-zsh").
   for ((i = 0; i < N; i++)); do
     ref="${REFS[$i]}"
     cmd="${CMDS[$i]}"
     if [ "$ref" = "$wanted" ] || [ "$cmd" = "$wanted" ]; then
+      add_selected "$i"
+      return 0
+    fi
+  done
+  # Then match the basename of a gitdir target (e.g. "oh-my-zsh").
+  for ((i = 0; i < N; i++)); do
+    [ "${KINDS[$i]}" = gitdir ] || continue
+    name="$(basename "${CMDS[$i]}")"
+    name="${name#.}"
+    name_lower="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+    if [ "$name_lower" = "$wanted_lower" ]; then
       add_selected "$i"
       return 0
     fi
@@ -256,6 +291,15 @@ ensure_clt() {
   fi
 }
 
+# macOS ships /bin/zsh, so zsh is deliberately not a Homebrew entry here.
+# Only check that a zsh binary is available; never install it.
+ensure_zsh() {
+  if command -v zsh >/dev/null 2>&1 || [ -x /bin/zsh ]; then
+    return 0
+  fi
+  warn "zsh is not available. macOS ships /bin/zsh — check your PATH."
+}
+
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
@@ -278,8 +322,8 @@ render() {
     fi
     if is_selected "$i"; then marker="${C_SEL}*${C_RESET}"; else marker=" "; fi
     idx=$i
-    printf ' %s %2d) %-27s %s' "$marker" "$idx" "${REFS[$i]}" "$status"
-    if [ -n "${CMDS[$i]}" ] && [ "${CMDS[$i]}" != "${REFS[$i]}" ]; then
+    printf ' %s %2d) %-27s %s' "$marker" "$idx" "$(display_name "$i")" "$status"
+    if [ "${KINDS[$i]}" != gitdir ] && [ -n "${CMDS[$i]}" ] && [ "${CMDS[$i]}" != "${REFS[$i]}" ]; then
       printf ' %s(cmd: %s)%s' "$C_DIM" "${CMDS[$i]}" "$C_RESET"
     fi
     info ""
@@ -323,14 +367,14 @@ menu() {
 print_list() {
   local i group="" status
   info "Homebrew tool catalog"
-  info "Legend: [installed] / [missing]  —  kinds: formula | cask | tap"
+  info "Legend: [installed] / [missing]  —  kinds: formula | cask | tap | gitdir"
   for ((i = 0; i < N; i++)); do
     if [ "${SECTIONS[$i]}" != "$group" ]; then
       group="${SECTIONS[$i]}"
       printf '\n%s\n' "$group"
     fi
     if [ "${INSTALLED[$i]}" = 1 ]; then status="installed"; else status="missing "; fi
-    printf '  %2d) %-30s %-8s %-9s %s\n' "$i" "${REFS[$i]}" "${KINDS[$i]}" "$status" "${DESCS[$i]}"
+    printf '  %2d) %-30s %-8s %-9s %s\n' "$i" "$(display_name "$i")" "${KINDS[$i]}" "$status" "${DESCS[$i]}"
   done
 }
 
@@ -338,8 +382,8 @@ print_list() {
 # Install
 # ---------------------------------------------------------------------------
 install_one() {
-  local kind="$1" ref="$2" label="$3"
-  if is_installed "$kind" "$ref"; then
+  local kind="$1" ref="$2" target="$3" label="$4" dir
+  if is_installed "$kind" "$ref" "$target"; then
     ok "  skip   $label (already installed)"
     return 0
   fi
@@ -352,12 +396,24 @@ install_one() {
     tap)     "$BREW" tap "$ref" ;;
     formula) "$BREW" install "$ref" ;;
     cask)    "$BREW" install --cask "$ref" ;;
+    gitdir)
+      dir="$(expand_home "$target")"
+      if [ -e "$dir" ]; then
+        warn "  skip   $label ($dir exists but is not a git checkout — left alone)"
+        return 0
+      fi
+      if ! command -v git >/dev/null 2>&1; then
+        err "  failed $label (git is required to clone; select git too)"
+        return 1
+      fi
+      git clone --depth=1 "$ref" "$dir" || true
+      ;;
   esac
-  if is_installed "$kind" "$ref"; then
+  if is_installed "$kind" "$ref" "$target"; then
     ok "  done   $label"
     return 0
   fi
-  warn "  failed $label (brew returned no error but tool not detected)"
+  warn "  failed $label (install finished but tool not detected)"
   return 1
 }
 
@@ -367,13 +423,15 @@ install_selected() {
 
   title "Installing selected tools"
 
-  # Taps first (a selected formula may come from a selected tap), then formulas, then casks.
-  for order in tap formula cask; do
+  # Taps first (a selected formula may come from a selected tap), then formulas,
+  # then git clones (need git), then casks.
+  for order in tap formula gitdir cask; do
     for i in $SELECTED; do
       kind="${KINDS[$i]}"
       ref="${REFS[$i]}"
       [ "$kind" = "$order" ] || continue
-      install_one "$kind" "$ref" "$ref" || FAILED="$FAILED $ref"
+      label="$(display_name "$i")"
+      install_one "$kind" "$ref" "${CMDS[$i]}" "$label" || FAILED="$FAILED $label"
     done
   done
 }
@@ -382,11 +440,11 @@ summary() {
   local i
   local ok_list="" missing_list="" total_installed=0
   for ((i = 0; i < N; i++)); do
-    if is_installed "${KINDS[$i]}" "${REFS[$i]}"; then
+    if is_installed "${KINDS[$i]}" "${REFS[$i]}" "${CMDS[$i]}"; then
       total_installed=$((total_installed + 1))
-      if is_selected "$i"; then ok_list="$ok_list ${REFS[$i]}"; fi
+      if is_selected "$i"; then ok_list="$ok_list $(display_name "$i")"; fi
     else
-      if is_selected "$i"; then missing_list="$missing_list ${REFS[$i]}"; fi
+      if is_selected "$i"; then missing_list="$missing_list $(display_name "$i")"; fi
     fi
   done
   title "Summary"
@@ -427,7 +485,7 @@ Usage: bootstrap.sh [options]
 Options:
   (no args)       Interactive multi-select menu (default).
   --all           Select every missing tool, without the menu.
-  --only LIST     Comma-separated refs/commands to select (e.g. "git,chezmoi,rg").
+  --only LIST     Comma-separated refs/commands to select (e.g. "git,chezmoi,rg,oh-my-zsh").
   --yes           Assume yes for all prompts.
   --dry-run       Show what would be installed; do not install.
   --list          Print the catalog with install status and exit.
@@ -469,6 +527,7 @@ parse_args "$@"
 if [ "$LIST_ONLY" != 1 ]; then
   ensure_brew
   ensure_clt
+  ensure_zsh
 fi
 load_catalog
 
