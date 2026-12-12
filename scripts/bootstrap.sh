@@ -10,6 +10,7 @@
 #   bash scripts/bootstrap.sh --all --yes                       # all missing, no prompts
 #   bash scripts/bootstrap.sh --only "git,chezmoi,neovim" --yes # pick by ref
 #   bash scripts/bootstrap.sh --list                            # show catalog + status
+#   bash scripts/bootstrap.sh --check-env                       # check required env vars / PATH
 #   bash scripts/bootstrap.sh --dry-run --all                   # preview without installing
 #   bash scripts/bootstrap.sh --apply                           # apply dotfiles when done
 #
@@ -22,6 +23,10 @@ set -uo pipefail
 
 REPO_URL="https://github.com/auchiya/dotfiles.git"
 NO_COLOR="${NO_COLOR:-}"
+
+# Keep the caller's PATH: env checks should reflect the shell, not the
+# temporary additions find_brew() may make for this run.
+ORIGINAL_PATH="${PATH:-}"
 
 # Speed up repeated brew invocations.
 export HOMEBREW_NO_AUTO_UPDATE=1
@@ -44,7 +49,7 @@ Core CLI|formula|ripgrep|rg|Fast grep (LazyVim dep)
 Core CLI|formula|fd|fd|Fast find (LazyVim dep)
 Core CLI|formula|fzf|fzf|Fuzzy finder (zsh keybindings)
 Core CLI|formula|lazygit|lazygit|Git TUI (config in repo)
-Core CLI|formula|tree-sitter|tree-sitter|Parser CLI (LazyVim checkhealth)
+Core CLI|formula|tree-sitter-cli|tree-sitter|Parser CLI (LazyVim checkhealth)
 Shell|gitdir|https://github.com/ohmyzsh/ohmyzsh.git|~/.oh-my-zsh|Oh My Zsh framework (cloned to ~/.oh-my-zsh)
 Shell|formula|zsh-autosuggestions||zsh plugin (sourced from .zshrc)
 Shell|formula|zsh-syntax-highlighting||zsh plugin (sourced from .zshrc)
@@ -63,7 +68,7 @@ Dev tools|formula|imagemagick|magick|Image tooling
 Taps & extras|tap|anomalyco/tap||Tap required for opencode-v2
 Taps & extras|formula|opencode-v2|opencode|OpenCode CLI (from anomalyco tap)
 Taps & extras|formula|vite-plus|vite-plus|Vite+ CLI (sourced from .zshrc)
-Taps & extras|formula|msedit|msedit|Editor helper
+Taps & extras|formula|msedit|edit|Editor helper
 GUI apps|cask|ghostty||Terminal emulator (config in repo)
 GUI apps|cask|google-chrome||Browser
 GUI apps|cask|raycast||Launcher
@@ -86,6 +91,7 @@ SELECTED=""
 ASSUME_YES=0
 DRY_RUN=0
 DO_APPLY=0
+CHECK_ENV=0
 ONLY=""
 LIST_ONLY=0
 
@@ -379,6 +385,122 @@ print_list() {
 }
 
 # ---------------------------------------------------------------------------
+# Environment checks
+# ---------------------------------------------------------------------------
+path_has() {
+  case ":$1:" in
+    *":$2:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Checks env setup for one tool against the caller's PATH (ORIGINAL_PATH),
+# so this script's own PATH changes don't mask a real shell problem.
+check_env_for() {
+  local i="$1" name dir cmd brewbin
+  name="$(display_name "$i")"
+  case "$name" in
+    opencode-v2)
+      dir="$HOME/.opencode/bin"
+      if path_has "$ORIGINAL_PATH" "$dir"; then
+        ok "  env   opencode: PATH ok ($dir)"
+      else
+        warn "  env   opencode: '$dir' not in shell PATH (.zshrc adds it)"
+      fi
+      ;;
+    oh-my-zsh)
+      if [ "${ZSH:-}" = "$HOME/.oh-my-zsh" ]; then
+        ok "  env   oh-my-zsh: ZSH=$ZSH"
+      else
+        warn "  env   oh-my-zsh: set ZSH=~/.oh-my-zsh in ~/.zshrc"
+      fi
+      ;;
+    vite-plus)
+      if [ -f "$HOME/.config/vite-plus/env" ]; then
+        ok "  env   vite-plus: env file present"
+      else
+        warn "  env   vite-plus: ~/.config/vite-plus/env missing (.zshrc sources it)"
+      fi
+      ;;
+    *)
+      if command -v brew >/dev/null 2>&1; then
+        brewbin="$(brew --prefix 2>/dev/null)/bin"
+        if [ -n "$brewbin" ] && ! path_has "$ORIGINAL_PATH" "$brewbin"; then
+          warn "  env   $name: brew bin ($brewbin) not in shell PATH; check .zprofile"
+          return 0
+        fi
+      fi
+      cmd="${CMDS[$i]}"
+      if [ -n "$cmd" ]; then
+        if command -v "$cmd" >/dev/null 2>&1; then
+          ok "  env   $name: '$cmd' on PATH ($(command -v "$cmd"))"
+        else
+          warn "  env   $name: '$cmd' not found on PATH"
+        fi
+      fi
+      ;;
+  esac
+}
+
+check_env_pre() {
+  title "Environment check (before install)"
+  if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
+    ok "  env   HOME: $HOME"
+  else
+    err "  env   HOME is unset or not a directory"
+  fi
+  if [ -n "$ORIGINAL_PATH" ]; then
+    ok "  env   PATH: set"
+  else
+    err "  env   PATH is empty"
+  fi
+  local i name need=""
+  for i in $SELECTED; do
+    case "${KINDS[$i]}" in
+      formula|cask|tap) need="$need brew" ;;
+      gitdir) need="$need git" ;;
+    esac
+  done
+  local seen=""
+  for name in $need; do
+    case " $seen " in *" $name "*) continue ;; esac
+    seen="$seen $name"
+    if command -v "$name" >/dev/null 2>&1; then
+      ok "  env   prerequisite '$name': $(command -v "$name")"
+    else
+      warn "  env   prerequisite '$name' missing (needed by selection)"
+    fi
+  done
+}
+
+check_env_post() {
+  title "Environment check (after install)"
+  local i
+  for i in $SELECTED; do
+    check_env_for "$i"
+  done
+}
+
+check_env_all() {
+  title "Environment check (all tools)"
+  if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
+    ok "  env   HOME: $HOME"
+  else
+    err "  env   HOME is unset or not a directory"
+  fi
+  if [ -n "$ORIGINAL_PATH" ]; then
+    ok "  env   PATH: set"
+  else
+    err "  env   PATH is empty"
+  fi
+  ok "  env   shell: ${SHELL:-unset}"
+  local i
+  for ((i = 0; i < N; i++)); do
+    check_env_for "$i"
+  done
+}
+
+# ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
 install_one() {
@@ -489,6 +611,7 @@ Options:
   --yes           Assume yes for all prompts.
   --dry-run       Show what would be installed; do not install.
   --list          Print the catalog with install status and exit.
+  --check-env     Check required env vars / PATH entries and exit (no install).
   --apply         After installing, apply the dotfiles (or init from repo).
   -h, --help      Show this help.
 
@@ -510,6 +633,7 @@ parse_args() {
       --yes|-y) ASSUME_YES=1; shift ;;
       --dry-run|-n) DRY_RUN=1; shift ;;
       --list) LIST_ONLY=1; shift ;;
+      --check-env) CHECK_ENV=1; shift ;;
       --apply) DO_APPLY=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) err "Unknown option: $1"; usage; exit 1 ;;
@@ -524,7 +648,7 @@ FAILED=""
 ALL=0
 parse_args "$@"
 
-if [ "$LIST_ONLY" != 1 ]; then
+if [ "$LIST_ONLY" != 1 ] && [ "$CHECK_ENV" != 1 ]; then
   ensure_brew
   ensure_clt
   ensure_zsh
@@ -533,6 +657,11 @@ load_catalog
 
 if [ "$LIST_ONLY" = 1 ]; then
   print_list
+  exit 0
+fi
+
+if [ "$CHECK_ENV" = 1 ]; then
+  check_env_all
   exit 0
 fi
 
@@ -550,6 +679,8 @@ else
   menu
 fi
 
+check_env_pre
 install_selected
+check_env_post
 summary
 maybe_apply

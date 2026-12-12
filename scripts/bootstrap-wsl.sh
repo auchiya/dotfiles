@@ -24,6 +24,10 @@ set -uo pipefail
 REPO_URL="https://github.com/auchiya/dotfiles.git"
 NO_COLOR="${NO_COLOR:-}"
 
+# Keep the caller's PATH so env checks can report what the *shell* needs,
+# not the temporary dirs this script adds for its own use.
+ORIGINAL_PATH="${PATH:-}"
+
 # Tool installers drop binaries here; make them visible to this script too.
 export PATH="$HOME/.local/bin:$HOME/bin:$HOME/.local/share/fnm:$HOME/.fnm:$HOME/.opencode/bin:$PATH"
 export DEBIAN_FRONTEND=noninteractive
@@ -72,6 +76,7 @@ SELECTED=""
 ASSUME_YES=0
 DRY_RUN=0
 DO_APPLY=0
+CHECK_ENV=0
 ONLY=""
 LIST_ONLY=0
 ALL=0
@@ -344,6 +349,136 @@ print_list() {
 }
 
 # ---------------------------------------------------------------------------
+# Environment checks
+# ---------------------------------------------------------------------------
+path_has() {
+  case ":$1:" in
+    *":$2:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Checks env setup for one tool against the caller's PATH (ORIGINAL_PATH),
+# so this script's own PATH additions don't mask a real shell problem.
+check_env_for() {
+  local i="$1" name dir cmd
+  name="$(display_name "$i")"
+  case "$name" in
+    chezmoi|lazygit|fd-find|pnpm|claude)
+      dir="$HOME/.local/bin"
+      if path_has "$ORIGINAL_PATH" "$dir"; then
+        ok "  env   $name: PATH ok ($dir)"
+      else
+        warn "  env   $name: '$dir' not in shell PATH (dot_bashrc adds it)"
+      fi
+      ;;
+    opencode)
+      dir="$HOME/.opencode/bin"
+      if path_has "$ORIGINAL_PATH" "$dir"; then
+        ok "  env   $name: PATH ok ($dir)"
+      else
+        warn "  env   $name: '$dir' not in shell PATH (dot_bashrc adds it)"
+      fi
+      ;;
+    fnm)
+      if path_has "$ORIGINAL_PATH" "$HOME/.local/share/fnm" || path_has "$ORIGINAL_PATH" "$HOME/.fnm"; then
+        ok "  env   fnm: PATH ok"
+      else
+        warn "  env   fnm: fnm dir not in shell PATH (dot_bashrc adds it)"
+      fi
+      ;;
+    oh-my-bash)
+      if [ "${OSH:-}" = "$HOME/.oh-my-bash" ]; then
+        ok "  env   oh-my-bash: OSH=$OSH"
+      else
+        warn "  env   oh-my-bash: set OSH=~/.oh-my-bash in ~/.bashrc"
+      fi
+      ;;
+    bash-completion)
+      if [ -f /etc/bash_completion ]; then
+        ok "  env   bash-completion: /etc/bash_completion present"
+      else
+        warn "  env   bash-completion: /etc/bash_completion missing"
+      fi
+      ;;
+    *)
+      cmd="${CMDS[$i]}"
+      if [ -n "$cmd" ]; then
+        if command -v "$cmd" >/dev/null 2>&1; then
+          ok "  env   $name: '$cmd' on PATH ($(command -v "$cmd"))"
+        else
+          warn "  env   $name: '$cmd' not found on PATH"
+        fi
+      fi
+      ;;
+  esac
+}
+
+check_env_pre() {
+  title "Environment check (before install)"
+  if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
+    ok "  env   HOME: $HOME"
+  else
+    err "  env   HOME is unset or not a directory"
+  fi
+  if [ -n "$ORIGINAL_PATH" ]; then
+    ok "  env   PATH: set"
+  else
+    err "  env   PATH is empty"
+  fi
+  local i name need="" seen=""
+  for i in $SELECTED; do
+    case "${KINDS[$i]}" in
+      script) need="$need curl" ;;
+      custom) need="$need npm" ;;
+      gitdir) need="$need git" ;;
+    esac
+    name="$(display_name "$i")"
+    case "$name" in
+      fnm) need="$need unzip" ;;
+      opencode) need="$need tar" ;;
+    esac
+  done
+  for name in $need; do
+    case " $seen " in *" $name "*) continue ;; esac
+    seen="$seen $name"
+    if command -v "$name" >/dev/null 2>&1; then
+      ok "  env   prerequisite '$name': $(command -v "$name")"
+    else
+      warn "  env   prerequisite '$name' missing (needed by selection)"
+    fi
+  done
+  info "  Note: this run temporarily adds ~/.local/bin, ~/.opencode/bin and fnm dirs to PATH."
+}
+
+check_env_post() {
+  title "Environment check (after install)"
+  local i
+  for i in $SELECTED; do
+    check_env_for "$i"
+  done
+}
+
+check_env_all() {
+  title "Environment check (all tools)"
+  if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
+    ok "  env   HOME: $HOME"
+  else
+    err "  env   HOME is unset or not a directory"
+  fi
+  if [ -n "$ORIGINAL_PATH" ]; then
+    ok "  env   PATH: set"
+  else
+    err "  env   PATH is empty"
+  fi
+  ok "  env   shell: ${SHELL:-unset}"
+  local i
+  for ((i = 0; i < N; i++)); do
+    check_env_for "$i"
+  done
+}
+
+# ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
 post_install() {
@@ -478,6 +613,7 @@ Options:
   --yes           Assume yes for all prompts.
   --dry-run       Show what would be installed; do not install.
   --list          Print the catalog with install status and exit.
+  --check-env     Check required env vars / PATH entries and exit (no install).
   --apply         After installing, apply the dotfiles (or init from repo).
   -h, --help      Show this help.
 
@@ -499,6 +635,7 @@ parse_args() {
       --yes|-y) ASSUME_YES=1; shift ;;
       --dry-run|-n) DRY_RUN=1; shift ;;
       --list) LIST_ONLY=1; shift ;;
+      --check-env) CHECK_ENV=1; shift ;;
       --apply) DO_APPLY=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) err "Unknown option: $1"; usage; exit 1 ;;
@@ -511,7 +648,7 @@ parse_args() {
 # ---------------------------------------------------------------------------
 parse_args "$@"
 
-if [ "$LIST_ONLY" != 1 ]; then
+if [ "$LIST_ONLY" != 1 ] && [ "$CHECK_ENV" != 1 ]; then
   ensure_apt
   ensure_bash
 fi
@@ -519,6 +656,11 @@ load_catalog
 
 if [ "$LIST_ONLY" = 1 ]; then
   print_list
+  exit 0
+fi
+
+if [ "$CHECK_ENV" = 1 ]; then
+  check_env_all
   exit 0
 fi
 
@@ -536,6 +678,8 @@ else
   menu
 fi
 
+check_env_pre
 install_selected
+check_env_post
 summary
 maybe_apply

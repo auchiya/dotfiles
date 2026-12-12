@@ -97,6 +97,7 @@ bash "$(chezmoi source-path)/scripts/bootstrap.sh"
 
 # Other useful modes
 bash "$(chezmoi source-path)/scripts/bootstrap.sh" --list            # catalog + installed status
+bash "$(chezmoi source-path)/scripts/bootstrap.sh" --check-env       # env vars / PATH check
 bash "$(chezmoi source-path)/scripts/bootstrap.sh" --all --yes       # install everything missing
 bash "$(chezmoi source-path)/scripts/bootstrap.sh" --only "git,chezmoi,rg,ghostty" --yes
 bash "$(chezmoi source-path)/scripts/bootstrap.sh" --dry-run --all   # preview only
@@ -109,7 +110,8 @@ Behavior:
 - Tools are grouped as **Core CLI**, **Shell**, **Dev tools**, **Taps & extras**, and **GUI apps** (casks). Taps are installed before formulas that need them, and git clones after formulas (so git is available).
 - The **Shell** group includes `zoxide`, `fzf`, `fnm`, and the two zsh plugins sourced from `.zshrc`, plus **Oh My Zsh** — installed by cloning into `~/.oh-my-zsh` (non-Homebrew `gitdir` kind). `zsh` itself is intentionally not installed from Homebrew: macOS ships `/bin/zsh`, and the script only warns if no zsh binary is available.
 - Detection uses `brew list --formula` / `brew list --cask` / `brew tap`, and `~/.oh-my-zsh/.git` for Oh My Zsh, so re-running is safe. An existing directory that isn't a git checkout is left alone.
-- The catalog lives at the top of the script — edit that block to add or remove tools.
+- Before and after installing, the script checks the environment: required prerequisites (`brew`, `git`, `curl`, `npm`, …), then each tool's command/PATH setup (e.g. `$HOME/.opencode/bin`, `ZSH`, `OSH`). `--check-env` runs those checks on their own without installing.
+- The catalog lives at the top of the script — edit that block to add or remove tools. (`tree-sitter-cli` provides the `tree-sitter` command; `msedit` provides `edit`.)
 - The Nerd Font for nvim icons is included; installed fonts still require a terminal restart.
 
 ## Bootstrap tools (WSL)
@@ -119,6 +121,7 @@ Behavior:
 ```bash
 bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh"              # interactive menu
 bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --list       # catalog + status
+bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --check-env  # env vars / PATH check
 bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --all --yes  # install everything missing
 bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --only "git,chezmoi,lazygit,oh-my-bash" --yes
 bash "$(chezmoi source-path)/scripts/bootstrap-wsl.sh" --dry-run --all
@@ -131,6 +134,7 @@ Differences from macOS:
 - The shell is Ubuntu's system **bash**, not zsh. **Oh My Bash** replaces Oh My Zsh and is cloned into `~/.oh-my-bash`; `bash-completion` is installed via apt. The managed `~/.bashrc` wires up Oh My Bash, fzf, zoxide, and fnm.
 - Tools apt doesn't package well use their official installers: `chezmoi` (`get.chezmoi.io/lb`), `lazygit`, `fnm` (`--skip-shell`, since `.bashrc` is managed here), and `opencode` (`--no-modify-path`). `pnpm` and Claude Code are installed via npm. `~/.config/lazygit/config.yml` is applied on WSL too.
 - `fd-find` is installed via apt and symlinked to `~/.local/bin/fd` (Debian names the binary `fdfind`). npm-based tools (`pnpm`, Claude Code) use `npm_config_prefix="$HOME/.local"` so they install without sudo.
+- Pre/post-install environment checks verify prerequisites (`curl`, `git`, `npm`, `unzip`, `tar`) and shell setup (`~/.local/bin`, `~/.opencode/bin`, fnm dirs, `OSH`). `--check-env` runs them without installing.
 - GUI apps (Ghostty, Chrome, Raycast, …) and fonts are **Windows-side** installs — they are intentionally not in this catalog.
 - The two scripts are deliberately separate so changes to one can't break the other; keep their catalogs in sync manually.
 

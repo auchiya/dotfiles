@@ -23,7 +23,7 @@ if [ "$(uname -s)" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
 fi
 
 # command:brew-formula pairs (bash 3.2 compatible — macOS ships bash 3.2)
-pairs="nvim:neovim git:git rg:ripgrep fd:fd fzf:fzf lazygit:lazygit tree-sitter:tree-sitter"
+pairs="nvim:neovim git:git rg:ripgrep fd:fd fzf:fzf lazygit:lazygit tree-sitter:tree-sitter-cli"
 
 present=""
 missing=""
