@@ -25,9 +25,22 @@ On Windows (native and WSL) only Neovim is applied; everything else is ignored v
 # Install chezmoi
 brew install chezmoi
 
-# Initialize and apply dotfiles in one go
-chezmoi init --apply https://github.com/auchiya/dotfiles.git
+# 1) Pick and install the tools your configs expect (interactive, idempotent)
+chezmoi init https://github.com/auchiya/dotfiles.git
+bash "$(chezmoi source-path)/scripts/bootstrap.sh"
+
+# 2) Apply the configs
+chezmoi apply
 ```
+
+If you don't want to clone the repo first, you can fetch the bootstrap script
+directly — it carries its own tool catalog:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/auchiya/dotfiles/master/scripts/bootstrap.sh | bash
+```
+
+See [Bootstrap tools](#bootstrap-tools-macos) for all options.
 
 ### Install on a new Windows machine
 
@@ -49,9 +62,33 @@ Notes for Windows:
 - In **WSL**, `~/.config/nvim/` is used directly, as on macOS.
 - Sanity check after applying: `chezmoi managed` should list only `.config/nvim/**` entries.
 
+## Bootstrap tools (macOS)
+
+`scripts/bootstrap.sh` installs Homebrew tools **before** `chezmoi apply`, so configs never reference a missing binary. It is interactive, lets you choose exactly what to install, and is idempotent — anything already installed is skipped. Nothing under `scripts/` is run by `chezmoi apply` (see `.chezmoiignore`).
+
+```bash
+# Interactive menu: toggle numbers, 'a' = all missing, 'n' = none, 'd' = done
+bash "$(chezmoi source-path)/scripts/bootstrap.sh"
+
+# Other useful modes
+bash "$(chezmoi source-path)/scripts/bootstrap.sh" --list            # catalog + installed status
+bash "$(chezmoi source-path)/scripts/bootstrap.sh" --all --yes       # install everything missing
+bash "$(chezmoi source-path)/scripts/bootstrap.sh" --only "git,chezmoi,rg,ghostty" --yes
+bash "$(chezmoi source-path)/scripts/bootstrap.sh" --dry-run --all   # preview only
+bash "$(chezmoi source-path)/scripts/bootstrap.sh" --apply           # apply dotfiles when done
+```
+
+Behavior:
+
+- Bootstraps Homebrew itself if missing (and offers to trigger the Xcode Command Line Tools installer on macOS).
+- Tools are grouped as **Core CLI**, **Shell**, **Dev tools**, **Taps & extras**, and **GUI apps** (casks). Taps are installed before formulas that need them.
+- Detection uses `brew list --formula` / `brew list --cask` / `brew tap`, so re-running is safe.
+- The catalog lives at the top of the script — edit that block to add or remove tools.
+- The Nerd Font for nvim icons is included; installed fonts still require a terminal restart.
+
 ## Install LazyVim dependencies
 
-The nvim config expects the system tools checked by `:checkhealth lazyvim`. Install them manually per machine — nothing under `scripts/` is ever run by `chezmoi apply`.
+The bootstrap script above covers these dependencies on macOS. The nvim config expects the system tools checked by `:checkhealth lazyvim`. Install them manually per machine — nothing under `scripts/` is ever run by `chezmoi apply`.
 
 macOS / Linux / WSL (Homebrew):
 

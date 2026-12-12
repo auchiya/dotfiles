@@ -1,0 +1,496 @@
+#!/usr/bin/env bash
+# bootstrap.sh — interactive, idempotent Homebrew bootstrap for these dotfiles.
+#
+# Run this BEFORE `chezmoi apply` on a new machine. It lets you pick which tools
+# to install and skips anything that is already installed. Nothing here is run
+# by chezmoi (scripts/ is ignored via .chezmoiignore).
+#
+# Usage:
+#   bash "$(chezmoi source-path)/scripts/bootstrap.sh"          # interactive
+#   bash scripts/bootstrap.sh --all --yes                       # all missing, no prompts
+#   bash scripts/bootstrap.sh --only "git,chezmoi,neovim" --yes # pick by ref
+#   bash scripts/bootstrap.sh --list                            # show catalog + status
+#   bash scripts/bootstrap.sh --dry-run --all                   # preview without installing
+#   bash scripts/bootstrap.sh --apply                           # apply dotfiles when done
+#
+# Fresh machine (no repo cloned yet):
+#   curl -fsSL https://raw.githubusercontent.com/auchiya/dotfiles/master/scripts/bootstrap.sh | bash
+#
+# Compatible with the bash 3.2 that ships with macOS.
+
+set -uo pipefail
+
+REPO_URL="https://github.com/auchiya/dotfiles.git"
+NO_COLOR="${NO_COLOR:-}"
+
+# Speed up repeated brew invocations.
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_ENV_HINTS=1
+BREW="brew"
+
+# ---------------------------------------------------------------------------
+# Tool catalog. Edit this block to add/remove tools.
+# Format: group|kind|ref|cmd|description
+#   kind: formula | cask | tap
+#   ref:  Homebrew reference (e.g. `git`, `anomalyco/tap/opencode-v2`, `ghostty`)
+#   cmd:  command provided (informational; detection uses `brew list`/`brew tap`)
+# ---------------------------------------------------------------------------
+CATALOG=$(cat <<'EOF'
+Core CLI|formula|git|git|Version control (required by chezmoi)
+Core CLI|formula|chezmoi|chezmoi|Dotfile manager (required)
+Core CLI|formula|neovim|nvim|Editor (LazyVim config)
+Core CLI|formula|ripgrep|rg|Fast grep (LazyVim dep)
+Core CLI|formula|fd|fd|Fast find (LazyVim dep)
+Core CLI|formula|fzf|fzf|Fuzzy finder (zsh keybindings)
+Core CLI|formula|lazygit|lazygit|Git TUI (config in repo)
+Core CLI|formula|tree-sitter|tree-sitter|Parser CLI (LazyVim checkhealth)
+Shell|formula|zsh-autosuggestions||zsh plugin (sourced from .zshrc)
+Shell|formula|zsh-syntax-highlighting||zsh plugin (sourced from .zshrc)
+Shell|formula|zoxide|zoxide|Smarter cd (zsh init)
+Shell|formula|fnm|fnm|Fast Node manager (zsh init)
+Dev tools|formula|gh|gh|GitHub CLI
+Dev tools|formula|go|go|Go toolchain
+Dev tools|formula|pnpm|pnpm|Node package manager
+Dev tools|formula|golangci-lint|golangci-lint|Go linter
+Dev tools|formula|temporal|temporal|Temporal CLI
+Dev tools|formula|kubernetes-cli|kubectl|Kubernetes CLI
+Dev tools|formula|minikube|minikube|Local Kubernetes
+Dev tools|formula|btop|btop|System monitor
+Dev tools|formula|cloc|cloc|Count lines of code
+Dev tools|formula|imagemagick|magick|Image tooling
+Taps & extras|tap|anomalyco/tap||Tap required for opencode-v2
+Taps & extras|formula|opencode-v2|opencode|OpenCode CLI (from anomalyco tap)
+Taps & extras|formula|vite-plus|vite-plus|Vite+ CLI (sourced from .zshrc)
+Taps & extras|formula|msedit|msedit|Editor helper
+GUI apps|cask|ghostty||Terminal emulator (config in repo)
+GUI apps|cask|google-chrome||Browser
+GUI apps|cask|raycast||Launcher
+GUI apps|cask|mos||Scroll smoothing
+GUI apps|cask|middleclick||Middle-click helper
+GUI apps|cask|dotnet-sdk|dotnet|.NET SDK (PATH set in .zshrc)
+GUI apps|cask|claude-code|claude|Claude Code CLI
+GUI apps|cask|openlogi||Logi options helper
+GUI apps|cask|openmtp||Android file transfer
+GUI apps|cask|font-jetbrains-mono-nerd-font||Nerd Font for nvim icons
+EOF
+)
+
+# ---------------------------------------------------------------------------
+# State
+# ---------------------------------------------------------------------------
+declare -a SECTIONS KINDS REFS CMDS DESCS INSTALLED
+N=0
+SELECTED=""
+ASSUME_YES=0
+DRY_RUN=0
+DO_APPLY=0
+ONLY=""
+LIST_ONLY=0
+
+# Optional colors (plain output when piped or NO_COLOR is set).
+if [ -z "$NO_COLOR" ] && [ -t 1 ]; then
+  C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
+  C_OK=$'\033[32m'; C_WARN=$'\033[33m'; C_ERR=$'\033[31m'; C_SEL=$'\033[36m'
+else
+  C_RESET=""; C_BOLD=""; C_DIM=""; C_OK=""; C_WARN=""; C_ERR=""; C_SEL=""
+fi
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+info()  { printf '%s\n' "$*"; }
+ok()    { printf '%s%s%s\n' "$C_OK" "$*" "$C_RESET"; }
+warn()  { printf '%s%s%s\n' "$C_WARN" "$*" "$C_RESET"; }
+err()   { printf '%s%s%s\n' "$C_ERR" "$*" "$C_RESET" >&2; }
+title() { printf '\n%s%s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
+
+# Read a line. Prefer /dev/tty so `curl ... | bash` still works interactively.
+read_input() {
+  local __var="$1"
+  if [ -t 0 ]; then
+    IFS= read -r "$__var"
+  elif [ -r /dev/tty ]; then
+    IFS= read -r "$__var" </dev/tty
+  else
+    IFS= read -r "$__var"
+  fi
+}
+
+confirm() {
+  local prompt="$1" ans
+  [ "$ASSUME_YES" = 1 ] && return 0
+  printf '%s [y/N] ' "$prompt"
+  read_input ans || return 1
+  case "$ans" in
+    y|Y|yes|YES|Yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_installed() {
+  local kind="$1" ref="$2"
+  case "$kind" in
+    formula) "$BREW" list --formula "$ref" >/dev/null 2>&1 ;;
+    cask)    "$BREW" list --cask "$ref" >/dev/null 2>&1 ;;
+    tap)     "$BREW" tap 2>/dev/null | grep -Fxq "$ref" ;;
+    *)       return 1 ;;
+  esac
+}
+
+load_catalog() {
+  local line group kind ref cmd desc
+  while IFS='|' read -r group kind ref cmd desc; do
+    [ -z "$group" ] && continue
+    case "$group" in \#*) continue ;; esac
+    SECTIONS[$N]="$group"
+    KINDS[$N]="$kind"
+    REFS[$N]="$ref"
+    CMDS[$N]="$cmd"
+    DESCS[$N]="$desc"
+    if is_installed "$kind" "$ref"; then INSTALLED[$N]=1; else INSTALLED[$N]=0; fi
+    N=$((N + 1))
+  done <<EOF
+$CATALOG
+EOF
+}
+
+is_selected() {
+  case " $SELECTED " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+add_selected() {
+  is_selected "$1" || SELECTED="$SELECTED $1"
+}
+
+remove_selected() {
+  local target="$1" out="" s
+  for s in $SELECTED; do
+    [ "$s" = "$target" ] || out="$out $s"
+  done
+  SELECTED="$out"
+}
+
+toggle_selected() {
+  if is_selected "$1"; then remove_selected "$1"; else add_selected "$1"; fi
+}
+
+select_all_missing() {
+  local i
+  SELECTED=""
+  for ((i = 0; i < N; i++)); do
+    [ "${INSTALLED[$i]}" = 0 ] && add_selected "$i"
+  done
+}
+
+select_by_ref() {
+  local wanted="$1" i ref cmd
+  for ((i = 0; i < N; i++)); do
+    ref="${REFS[$i]}"
+    cmd="${CMDS[$i]}"
+    if [ "$ref" = "$wanted" ] || [ "$cmd" = "$wanted" ]; then
+      add_selected "$i"
+      return 0
+    fi
+  done
+  warn "Unknown tool: $wanted"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Preflight
+# ---------------------------------------------------------------------------
+find_brew() {
+  if command -v brew >/dev/null 2>&1; then
+    BREW="$(command -v brew)"
+    return 0
+  fi
+  local p
+  for p in /opt/homebrew/bin/brew /usr/local/bin/brew "$HOME/.homebrew/bin/brew"; do
+    if [ -x "$p" ]; then
+      BREW="$p"
+      eval "$("$p" shellenv 2>/dev/null)" || true
+      export PATH
+      return 0
+    fi
+  done
+  return 1
+}
+
+ensure_brew() {
+  if find_brew; then
+    ok "Homebrew: $BREW"
+    return 0
+  fi
+
+  warn "Homebrew is not installed."
+  if confirm "Install Homebrew now? (https://brew.sh)"; then
+    info "Installing Homebrew..."
+    if /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
+      find_brew || { err "Homebrew install finished but brew is not on PATH. Open a new shell and re-run."; exit 1; }
+      ok "Homebrew installed: $BREW"
+      return 0
+    else
+      err "Homebrew installation failed."
+      exit 1
+    fi
+  else
+    err "Homebrew is required. Install it from https://brew.sh and re-run."
+    exit 1
+  fi
+}
+
+ensure_clt() {
+  if [ "$(uname -s)" != "Darwin" ]; then
+    return 0
+  fi
+  if xcode-select -p >/dev/null 2>&1; then
+    return 0
+  fi
+  warn "Xcode Command Line Tools are missing (needed to build native gems/parsers)."
+  if confirm "Trigger the Command Line Tools installer?"; then
+    xcode-select --install || true
+    info "A dialog should appear. Finish it, then re-run this script."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+render() {
+  local i idx marker status group=""
+  if [ -t 1 ]; then printf '\033[2J\033[H'; fi
+  printf '%sHomebrew bootstrap%s — pick tools to install\n' "$C_BOLD" "$C_RESET"
+  printf '%s%s[installed]%s  %s[ missing ]%s  %s> selected%s\n' \
+    "$C_DIM" "$C_OK" "$C_RESET" "$C_WARN" "$C_RESET" "$C_SEL" "$C_RESET"
+  info ""
+  for ((i = 0; i < N; i++)); do
+    if [ "${SECTIONS[$i]}" != "$group" ]; then
+      group="${SECTIONS[$i]}"
+      printf '%s%s%s\n' "$C_BOLD" "$group" "$C_RESET"
+    fi
+    if [ "${INSTALLED[$i]}" = 1 ]; then
+      status="${C_OK}installed${C_RESET}"
+    else
+      status="${C_WARN}missing ${C_RESET}"
+    fi
+    if is_selected "$i"; then marker="${C_SEL}*${C_RESET}"; else marker=" "; fi
+    idx=$i
+    printf ' %s %2d) %-27s %s' "$marker" "$idx" "${REFS[$i]}" "$status"
+    if [ -n "${CMDS[$i]}" ] && [ "${CMDS[$i]}" != "${REFS[$i]}" ]; then
+      printf ' %s(cmd: %s)%s' "$C_DIM" "${CMDS[$i]}" "$C_RESET"
+    fi
+    info ""
+  done
+  info ""
+  info "Commands: numbers to toggle (e.g. '1 4 7') | a=all missing | n=none | d=done | q=quit"
+  printf 'Selected: %s\n> ' "$(printf '%s' "$SELECTED" | wc -w | tr -d ' ')"
+}
+
+menu() {
+  local line token
+  while true; do
+    render
+    if ! read_input line; then
+      info ""
+      break
+    fi
+    case "$line" in
+      ""|d|D) break ;;
+      q|Q) info "Aborted."; exit 1 ;;
+      a|A) select_all_missing ;;
+      n|N) SELECTED="" ;;
+      *)
+        for token in $line; do
+          case "$token" in
+            ''|*[!0-9]*) warn "Ignoring: $token" ;;
+            *)
+              if [ "$token" -ge 0 ] && [ "$token" -lt "$N" ]; then
+                toggle_selected "$token"
+              else
+                warn "Out of range: $token"
+              fi
+              ;;
+          esac
+        done
+        ;;
+    esac
+  done
+}
+
+print_list() {
+  local i group="" status
+  info "Homebrew tool catalog"
+  info "Legend: [installed] / [missing]  —  kinds: formula | cask | tap"
+  for ((i = 0; i < N; i++)); do
+    if [ "${SECTIONS[$i]}" != "$group" ]; then
+      group="${SECTIONS[$i]}"
+      printf '\n%s\n' "$group"
+    fi
+    if [ "${INSTALLED[$i]}" = 1 ]; then status="installed"; else status="missing "; fi
+    printf '  %2d) %-30s %-8s %-9s %s\n' "$i" "${REFS[$i]}" "${KINDS[$i]}" "$status" "${DESCS[$i]}"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Install
+# ---------------------------------------------------------------------------
+install_one() {
+  local kind="$1" ref="$2" label="$3"
+  if is_installed "$kind" "$ref"; then
+    ok "  skip   $label (already installed)"
+    return 0
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    info "  would  $label [$kind: $ref]"
+    return 0
+  fi
+  info "  install $label [$kind: $ref] ..."
+  case "$kind" in
+    tap)     "$BREW" tap "$ref" ;;
+    formula) "$BREW" install "$ref" ;;
+    cask)    "$BREW" install --cask "$ref" ;;
+  esac
+  if is_installed "$kind" "$ref"; then
+    ok "  done   $label"
+    return 0
+  fi
+  warn "  failed $label (brew returned no error but tool not detected)"
+  return 1
+}
+
+install_selected() {
+  local i kind ref label order
+  [ -n "$SELECTED" ] || { warn "Nothing selected."; return 0; }
+
+  title "Installing selected tools"
+
+  # Taps first (a selected formula may come from a selected tap), then formulas, then casks.
+  for order in tap formula cask; do
+    for i in $SELECTED; do
+      kind="${KINDS[$i]}"
+      ref="${REFS[$i]}"
+      [ "$kind" = "$order" ] || continue
+      install_one "$kind" "$ref" "$ref" || FAILED="$FAILED $ref"
+    done
+  done
+}
+
+summary() {
+  local i
+  local ok_list="" missing_list="" total_installed=0
+  for ((i = 0; i < N; i++)); do
+    if is_installed "${KINDS[$i]}" "${REFS[$i]}"; then
+      total_installed=$((total_installed + 1))
+      if is_selected "$i"; then ok_list="$ok_list ${REFS[$i]}"; fi
+    else
+      if is_selected "$i"; then missing_list="$missing_list ${REFS[$i]}"; fi
+    fi
+  done
+  title "Summary"
+  printf '  %sOK:%s%s\n' "$C_OK" "$C_RESET" "$ok_list"
+  if [ -n "$missing_list" ]; then
+    printf '  %sStill missing:%s%s\n' "$C_WARN" "$C_RESET" "$missing_list"
+  fi
+  if [ -n "${FAILED:-}" ]; then
+    printf '  %sFailed this run:%s%s\n' "$C_ERR" "$C_RESET" "$FAILED"
+  fi
+  info "  Catalog status: $total_installed/$N installed"
+  if [ "$DRY_RUN" = 1 ]; then
+    warn "Dry run — nothing was actually installed."
+  fi
+}
+
+maybe_apply() {
+  [ "$DO_APPLY" = 1 ] || return 0
+  info ""
+  if command -v chezmoi >/dev/null 2>&1 && chezmoi source-path >/dev/null 2>&1; then
+    if confirm "Run 'chezmoi apply' now?"; then
+      chezmoi apply
+    fi
+  else
+    if confirm "No chezmoi source found. Init from $REPO_URL and apply?"; then
+      chezmoi init --apply "$REPO_URL"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Args
+# ---------------------------------------------------------------------------
+usage() {
+  cat <<'EOF'
+Usage: bootstrap.sh [options]
+
+Options:
+  (no args)       Interactive multi-select menu (default).
+  --all           Select every missing tool, without the menu.
+  --only LIST     Comma-separated refs/commands to select (e.g. "git,chezmoi,rg").
+  --yes           Assume yes for all prompts.
+  --dry-run       Show what would be installed; do not install.
+  --list          Print the catalog with install status and exit.
+  --apply         After installing, apply the dotfiles (or init from repo).
+  -h, --help      Show this help.
+
+Examples:
+  bash scripts/bootstrap.sh
+  bash scripts/bootstrap.sh --all --yes
+  bash scripts/bootstrap.sh --only "git,chezmoi,neovim,ghostty" --yes
+  bash scripts/bootstrap.sh --dry-run --all
+EOF
+}
+
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --all) ALL=1; shift ;;
+      --only)
+        [ "$#" -ge 2 ] || { err "--only needs a value"; exit 1; }
+        ONLY="$2"; shift 2 ;;
+      --yes|-y) ASSUME_YES=1; shift ;;
+      --dry-run|-n) DRY_RUN=1; shift ;;
+      --list) LIST_ONLY=1; shift ;;
+      --apply) DO_APPLY=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) err "Unknown option: $1"; usage; exit 1 ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+FAILED=""
+ALL=0
+parse_args "$@"
+
+if [ "$LIST_ONLY" != 1 ]; then
+  ensure_brew
+  ensure_clt
+fi
+load_catalog
+
+if [ "$LIST_ONLY" = 1 ]; then
+  print_list
+  exit 0
+fi
+
+if [ "$ALL" = 1 ]; then
+  select_all_missing
+elif [ -n "$ONLY" ]; then
+  IFS=',' read -r -a wanted <<EOF
+$ONLY
+EOF
+  for w in "${wanted[@]}"; do
+    w="$(printf '%s' "$w" | tr -d '[:space:]')"
+    [ -n "$w" ] && select_by_ref "$w"
+  done
+else
+  menu
+fi
+
+install_selected
+summary
+maybe_apply
