@@ -124,3 +124,6 @@ export PATH="$HOME/.opencode/bin:$PATH"
 
 # Vite+ bin (https://viteplus.dev)
 . "$HOME/.config/vite-plus/env"
+
+# For google modern-web-guidance skill
+export DISABLE_TELEMETRY=1
